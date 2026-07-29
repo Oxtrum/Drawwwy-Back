@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"strconv"
+
+	"github.com/joho/godotenv"
 )
 
 type Config struct {
@@ -26,6 +28,8 @@ type Config struct {
 }
 
 func Load() *Config {
+	godotenv.Load()
+
 	return &Config{
 		ServerPort: getEnv("SERVER_PORT", "8080"),
 
