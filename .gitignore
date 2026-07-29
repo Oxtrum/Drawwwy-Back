@@ -1,0 +1,26 @@
+# Local environment
+.env
+.env.local
+.env.*.local
+
+# Build outputs
+bin/
+dist/
+build/
+tmp/
+*.exe
+*.test
+
+# Go test/coverage artifacts
+coverage.out
+coverage.html
+*.coverprofile
+
+# Logs
+*.log
+
+# Editor/OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
