@@ -35,7 +35,7 @@ func respondError(w http.ResponseWriter, status int, code, message string) {
 		Success: false,
 		Data:    nil,
 		Meta:    nil,
-		Errors:  []ErrorDetail{
+		Errors: []ErrorDetail{
 			{Code: code, Message: message},
 		},
 	})
@@ -55,6 +55,10 @@ func RespondUnauthorized(w http.ResponseWriter, message string) {
 
 func RespondForbidden(w http.ResponseWriter, message string) {
 	respondError(w, http.StatusForbidden, "FORBIDDEN", message)
+}
+
+func RespondConflict(w http.ResponseWriter, message string) {
+	respondError(w, http.StatusConflict, "CONFLICT", message)
 }
 
 func RespondInternalError(w http.ResponseWriter) {

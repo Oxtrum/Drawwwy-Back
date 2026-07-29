@@ -29,19 +29,20 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, MaxDocBytes+4096)
 
 	var input CreateProjectInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httputil.RespondValidationError(w, "cuerpo invalido")
 		return
 	}
-	if input.Name == "" {
-		httputil.RespondValidationError(w, "name requerido")
-		return
-	}
 
 	project, err := h.svc.Create(r.Context(), userID, input)
 	if err != nil {
+		if IsValidationError(err) {
+			httputil.RespondValidationError(w, ValidationErrorMessage(err))
+			return
+		}
 		httputil.RespondInternalError(w)
 		return
 	}
@@ -68,6 +69,7 @@ func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, MaxDocBytes+4096)
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
 		httputil.RespondValidationError(w, "id invalido")
@@ -82,6 +84,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 	project, err := h.svc.Update(r.Context(), userID, id, input)
 	if err != nil {
+		if IsValidationError(err) {
+			httputil.RespondValidationError(w, ValidationErrorMessage(err))
+			return
+		}
+		if IsConflictError(err) {
+			httputil.RespondConflict(w, "revision remota modificada")
+			return
+		}
 		httputil.RespondNotFound(w, "proyecto no encontrado")
 		return
 	}
@@ -105,6 +115,10 @@ func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
 
 	project, err := h.svc.Rename(r.Context(), userID, id, input.Name)
 	if err != nil {
+		if IsValidationError(err) {
+			httputil.RespondValidationError(w, ValidationErrorMessage(err))
+			return
+		}
 		httputil.RespondNotFound(w, "proyecto no encontrado")
 		return
 	}

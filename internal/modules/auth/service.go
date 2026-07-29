@@ -1,8 +1,12 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"time"
 
 	"drawwwy-back/internal/config"
@@ -110,13 +114,75 @@ type googleUserInfo struct {
 }
 
 func (s *Service) exchangeGoogleCode(ctx context.Context, code string) (*googleUserInfo, error) {
-	// TODO: implementar intercambio real con Google:
-	// 1. POST https://oauth2.googleapis.com/token con code, client_id, client_secret, redirect_uri
-	// 2. GET https://www.googleapis.com/oauth2/v2/userinfo con access_token
-	return &googleUserInfo{
-		ID:      "google-mock-" + code[:8],
-		Email:   code[:8] + "@gmail.com",
-		Name:    "Usuario " + code[:8],
-		Picture: "",
-	}, nil
+	if s.cfg.GoogleClientID == "" || s.cfg.GoogleClientSecret == "" || s.cfg.GoogleRedirectURL == "" {
+		return nil, fmt.Errorf("google oauth no configurado")
+	}
+
+	values := url.Values{}
+	values.Set("code", code)
+	values.Set("client_id", s.cfg.GoogleClientID)
+	values.Set("client_secret", s.cfg.GoogleClientSecret)
+	values.Set("redirect_uri", s.cfg.GoogleRedirectURL)
+	values.Set("grant_type", "authorization_code")
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", bytes.NewBufferString(values.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var tokenResp googleTokenResponse
+	if err := json.NewDecoder(resp.Body).Decode(&tokenResp); err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		if tokenResp.ErrorDescription != "" {
+			return nil, fmt.Errorf("google token error: %s: %s", tokenResp.Error, tokenResp.ErrorDescription)
+		}
+		return nil, fmt.Errorf("google token error: %s", tokenResp.Error)
+	}
+	if tokenResp.AccessToken == "" {
+		return nil, fmt.Errorf("google no devolvio access_token")
+	}
+
+	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
+	if err != nil {
+		return nil, err
+	}
+	userReq.Header.Set("Authorization", "Bearer "+tokenResp.AccessToken)
+
+	userResp, err := client.Do(userReq)
+	if err != nil {
+		return nil, err
+	}
+	defer userResp.Body.Close()
+
+	var googleUser googleUserInfo
+	if err := json.NewDecoder(userResp.Body).Decode(&googleUser); err != nil {
+		return nil, err
+	}
+	if userResp.StatusCode >= 400 {
+		return nil, fmt.Errorf("google userinfo error")
+	}
+	if googleUser.ID == "" || googleUser.Email == "" {
+		return nil, fmt.Errorf("google userinfo incompleto")
+	}
+	return &googleUser, nil
+}
+
+type googleTokenResponse struct {
+	AccessToken      string `json:"access_token"`
+	TokenType        string `json:"token_type"`
+	ExpiresIn        int    `json:"expires_in"`
+	RefreshToken     string `json:"refresh_token"`
+	Scope            string `json:"scope"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
 }
