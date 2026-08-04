@@ -11,6 +11,11 @@ tmp/
 *.exe
 *.test
 
+# Lambda deployment artifacts
+bootstrap
+lambda.zip
+env.json
+
 # Go test/coverage artifacts
 coverage.out
 coverage.html

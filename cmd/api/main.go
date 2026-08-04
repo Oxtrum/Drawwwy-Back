@@ -25,13 +25,13 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	pool, err := db.Connect(ctx, cfg.DatabaseURL())
+	pool, err := db.Connect(ctx, cfg.DatabaseURL(), int32(cfg.DBPoolMaxConns), int32(cfg.DBPoolMinConns))
 	if err != nil {
 		log.Fatalf("[Drawwwy] Database connection failed: %v", err)
 	}
 	defer pool.Close()
 
-	if err := db.RunMigrations(ctx, pool, cfg.DBMigrationsPath); err != nil {
+	if err := db.RunMigrations(ctx, cfg.MigrationsDatabaseURL()); err != nil {
 		log.Printf("[Drawwwy] Migration warning: %v", err)
 	}
 
