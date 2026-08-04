@@ -1,0 +1,69 @@
+name: Deploy backend to AWS Lambda
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write # required to mint the OIDC token for AssumeRoleWithWebIdentity
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Build bootstrap (linux/arm64)
+        run: |
+          go mod download
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+            go build -tags lambda.norpc -o bootstrap ./cmd/lambda
+          zip -j lambda.zip bootstrap
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Update function code
+        run: |
+          aws lambda update-function-code \
+            --function-name "${{ vars.LAMBDA_FUNCTION_NAME }}" \
+            --zip-file fileb://lambda.zip \
+            --no-cli-pager
+          aws lambda wait function-updated \
+            --function-name "${{ vars.LAMBDA_FUNCTION_NAME }}"
+
+      - name: Sync environment variables
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REDIRECT_URL: ${{ vars.GOOGLE_REDIRECT_URL }}
+        run: |
+          python3 - <<'PY' > env.json
+          import json, os
+          keys = [
+            "DATABASE_URL", "DIRECT_DATABASE_URL", "JWT_SECRET",
+            "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URL",
+          ]
+          variables = {k: os.environ[k] for k in keys if os.environ.get(k)}
+          variables["DB_POOL_MAX_CONNS"] = "3"
+          variables["DB_POOL_MIN_CONNS"] = "0"
+          variables["JWT_EXPIRATION_HOURS"] = "24"
+          print(json.dumps({"Variables": variables}))
+          PY
+          aws lambda update-function-configuration \
+            --function-name "${{ vars.LAMBDA_FUNCTION_NAME }}" \
+            --environment file://env.json \
+            --no-cli-pager
+          aws lambda wait function-updated \
+            --function-name "${{ vars.LAMBDA_FUNCTION_NAME }}"
