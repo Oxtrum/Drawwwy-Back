@@ -42,7 +42,7 @@ func main() {
 
 	// --- Projects module ---
 	projectsRepo := projects.NewRepository(pool)
-	projectsService := projects.NewService(projectsRepo)
+	projectsService := projects.NewService(projectsRepo, cfg.CollaborationTicketSecret, time.Duration(cfg.CollaborationTicketTTLSeconds)*time.Second)
 	projectsHandler := projects.NewHandler(projectsService)
 
 	router := api.NewRouter(cfg, authHandler, authService, projectsHandler)

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -38,8 +39,11 @@ type Config struct {
 	DBPoolMaxConns int
 	DBPoolMinConns int
 
-	JWTSecret          string
-	JWTExpirationHours int
+	JWTSecret                     string
+	JWTExpirationHours            int
+	CollaborationTicketSecret     string
+	CollaborationTicketTTLSeconds int
+	AllowedOrigins                []string
 
 	GoogleClientID     string
 	GoogleClientSecret string
@@ -65,13 +69,28 @@ func Load() *Config {
 		DBPoolMaxConns: getEnvInt("DB_POOL_MAX_CONNS", 20),
 		DBPoolMinConns: getEnvInt("DB_POOL_MIN_CONNS", 2),
 
-		JWTSecret:          getEnv("JWT_SECRET", "change-me-secret"),
-		JWTExpirationHours: getEnvInt("JWT_EXPIRATION_HOURS", 24),
+		JWTSecret:                     getEnv("JWT_SECRET", "change-me-secret"),
+		JWTExpirationHours:            getEnvInt("JWT_EXPIRATION_HOURS", 24),
+		CollaborationTicketSecret:     getCollaborationTicketSecret(),
+		CollaborationTicketTTLSeconds: getEnvInt("COLLAB_TICKET_TTL_SECONDS", 300),
+		AllowedOrigins:                getEnvCSV("ALLOWED_ORIGINS", "http://localhost:5173"),
 
 		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GoogleRedirectURL:  getEnv("GOOGLE_REDIRECT_URL", "http://localhost:5173/auth-callback"),
 	}
+}
+
+func getCollaborationTicketSecret() string {
+	if secret := os.Getenv("COLLAB_TICKET_SECRET"); secret != "" {
+		return secret
+	}
+	if os.Getenv("NODE_ENV") == "production" {
+		return ""
+	}
+	// Solo facilita las pruebas locales. Producción debe proporcionar un secreto
+	// independiente del JWT de sesión mediante su gestor de secretos.
+	return "drawwwy-local-collaboration-ticket-secret"
 }
 
 // DatabaseURL returns the connection string the app pool should use.
@@ -110,4 +129,16 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func getEnvCSV(key, fallback string) []string {
+	value := getEnv(key, fallback)
+	items := strings.Split(value, ",")
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if item = strings.TrimSpace(item); item != "" {
+			result = append(result, item)
+		}
+	}
+	return result
 }

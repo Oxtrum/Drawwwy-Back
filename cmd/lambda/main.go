@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"log"
+	"time"
 
 	"drawwwy-back/internal/api"
 	"drawwwy-back/internal/config"
@@ -46,7 +47,7 @@ func init() {
 	authHandler := auth.NewHandler(authService)
 
 	projectsRepo := projects.NewRepository(pool)
-	projectsService := projects.NewService(projectsRepo)
+	projectsService := projects.NewService(projectsRepo, cfg.CollaborationTicketSecret, time.Duration(cfg.CollaborationTicketTTLSeconds)*time.Second)
 	projectsHandler := projects.NewHandler(projectsService)
 
 	router := api.NewRouter(cfg, authHandler, authService, projectsHandler)

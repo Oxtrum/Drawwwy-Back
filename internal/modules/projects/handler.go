@@ -89,6 +89,20 @@ func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, project)
 }
 
+func (h *Handler) CollaborationTicket(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		httputil.RespondValidationError(w, "id invalido")
+		return
+	}
+	ticket, err := h.svc.CreateCollaborationTicket(r.Context(), httputil.GetUserID(r.Context()), id, httputil.GetUserName(r.Context()))
+	if err != nil {
+		respondProjectError(w, err)
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, ticket)
+}
+
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, MaxDocBytes+4096)

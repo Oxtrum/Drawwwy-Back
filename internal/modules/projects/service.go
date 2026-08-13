@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 const (
@@ -27,11 +28,13 @@ type ProjectRepository interface {
 }
 
 type Service struct {
-	repo ProjectRepository
+	repo                      ProjectRepository
+	collaborationTicketSecret string
+	collaborationTicketTTL    time.Duration
 }
 
-func NewService(repo ProjectRepository) *Service {
-	return &Service{repo: repo}
+func NewService(repo ProjectRepository, collaborationTicketSecret string, collaborationTicketTTL time.Duration) *Service {
+	return &Service{repo: repo, collaborationTicketSecret: collaborationTicketSecret, collaborationTicketTTL: collaborationTicketTTL}
 }
 
 func (s *Service) List(ctx context.Context, userID int64, limit, offset int) (*ProjectList, error) {

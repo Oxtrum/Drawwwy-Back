@@ -18,7 +18,7 @@ func NewRouter(
 ) *chi.Mux {
 	r := chi.NewRouter()
 
-	r.Use(auth.CORSMiddleware)
+	r.Use(auth.CORSMiddleware(cfg.AllowedOrigins))
 	r.Use(auth.LoggingMiddleware)
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +38,7 @@ func NewRouter(
 			r.Get("/", projectsHandler.List)
 			r.Post("/", projectsHandler.Create)
 			r.Get("/{id}", projectsHandler.GetByID)
+			r.Post("/{id}/collaboration-ticket", projectsHandler.CollaborationTicket)
 			r.Post("/{id}/duplicate", projectsHandler.Duplicate)
 			r.Get("/{id}/members", projectsHandler.Members)
 			r.Get("/{id}/versions", projectsHandler.Versions)
