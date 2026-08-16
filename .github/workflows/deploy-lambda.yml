@@ -3,6 +3,7 @@ name: Deploy backend to AWS Lambda
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   id-token: write # required to mint the OIDC token for AssumeRoleWithWebIdentity
