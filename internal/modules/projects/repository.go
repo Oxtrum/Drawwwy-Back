@@ -120,7 +120,6 @@ func (r *Repository) AddMemberByEmail(ctx context.Context, projectID int64, emai
 	}
 	return nil
 }
-
 func (r *Repository) ListMembers(ctx context.Context, projectID int64) ([]ProjectMember, error) {
 	rows, err := r.pool.Query(ctx, `SELECT u.id, u.name, u.avatar_url, pm.role, pm.created_at FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = $1 AND pm.revoked_at IS NULL ORDER BY pm.created_at`, projectID)
 	if err != nil {
