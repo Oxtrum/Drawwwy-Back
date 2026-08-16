@@ -185,6 +185,21 @@ func validatePageReferences(pageIndex int, nodes []any, edges []any) error {
 		if _, ok := nodeIDs[to]; !ok {
 			return newValidationError(fmt.Sprintf("edge %d referencia to inexistente", edgeIndex))
 		}
+		for _, field := range []string{"fromAnchor", "toAnchor"} {
+			if value, exists := edge[field]; exists {
+				anchor, ok := value.(float64)
+				if !ok || anchor < 0 || anchor > 1 {
+					return newValidationError(fmt.Sprintf("%s invalido en edge %d", field, edgeIndex))
+				}
+			}
+		}
+		for _, field := range []string{"fromAnchorManual", "toAnchorManual"} {
+			if value, exists := edge[field]; exists {
+				if _, ok := value.(bool); !ok {
+					return newValidationError(fmt.Sprintf("%s invalido en edge %d", field, edgeIndex))
+				}
+			}
+		}
 	}
 
 	return nil
