@@ -17,6 +17,29 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
+func (h *Handler) resolveProjectID(r *http.Request) (int64, error) {
+	if publicID := chi.URLParam(r, "publicID"); publicID != "" {
+		project, err := h.svc.GetByPublicID(r.Context(), httputil.GetUserID(r.Context()), publicID)
+		if err != nil {
+			return 0, err
+		}
+		return project.ID, nil
+	}
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		return 0, newValidationError("id invalido")
+	}
+	return id, nil
+}
+
+func respondProjectIDError(w http.ResponseWriter, err error) {
+	if IsValidationError(err) {
+		httputil.RespondValidationError(w, ValidationErrorMessage(err))
+		return
+	}
+	respondProjectError(w, err)
+}
+
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
 	limit := defaultListLimit
@@ -74,9 +97,9 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 
@@ -92,9 +115,9 @@ func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, MaxDocBytes+4096)
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 
@@ -115,9 +138,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 
@@ -138,9 +161,9 @@ func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 
@@ -154,9 +177,9 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Duplicate(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 	var input DuplicateProjectInput
@@ -173,9 +196,9 @@ func (h *Handler) Duplicate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 	members, err := h.svc.Members(r.Context(), httputil.GetUserID(r.Context()), id)
@@ -187,9 +210,9 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 	var input AddMemberInput
@@ -205,9 +228,9 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 	memberID, err := strconv.ParseInt(chi.URLParam(r, "userID"), 10, 64)
@@ -228,9 +251,9 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 	memberID, err := strconv.ParseInt(chi.URLParam(r, "userID"), 10, 64)
@@ -246,9 +269,9 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Versions(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := h.resolveProjectID(r)
 	if err != nil {
-		httputil.RespondValidationError(w, "id invalido")
+		respondProjectIDError(w, err)
 		return
 	}
 	versions, err := h.svc.Versions(r.Context(), httputil.GetUserID(r.Context()), id)

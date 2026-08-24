@@ -18,15 +18,15 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool}
 }
 
-const projectCols = `p.id, p.user_id, p.name, p.doc, p.document_format, p.document_format_version, p.revision, p.thumbnail_url, p.created_at, p.updated_at, p.deleted_at, u.id, u.name, u.avatar_url`
-const projectSummaryCols = `p.id, p.user_id, p.name, p.revision, p.thumbnail_url, p.created_at, p.updated_at, u.id, u.name, u.avatar_url`
+const projectCols = `p.id, p.public_id, p.user_id, p.name, p.doc, p.document_format, p.document_format_version, p.revision, p.thumbnail_url, p.created_at, p.updated_at, p.deleted_at, u.id, u.name, u.avatar_url`
+const projectSummaryCols = `p.id, p.public_id, p.user_id, p.name, p.revision, p.thumbnail_url, p.created_at, p.updated_at, u.id, u.name, u.avatar_url`
 const projectFrom = ` FROM projects p JOIN users u ON u.id = p.user_id `
 
 func scanProject(row pgx.Row) (*Project, error) {
 	p := &Project{}
 	var deletedAt *time.Time
 	err := row.Scan(
-		&p.ID, &p.UserID, &p.Name, &p.Doc, &p.DocumentFormat,
+		&p.ID, &p.PublicID, &p.UserID, &p.Name, &p.Doc, &p.DocumentFormat,
 		&p.DocumentFormatVersion, &p.Revision, &p.ThumbnailURL, &p.CreatedAt,
 		&p.UpdatedAt, &deletedAt, &p.Owner.ID, &p.Owner.Name, &p.Owner.AvatarURL,
 	)
@@ -40,7 +40,7 @@ func scanProject(row pgx.Row) (*Project, error) {
 func scanProjectSummary(row pgx.Row) (*ProjectSummary, error) {
 	p := &ProjectSummary{}
 	err := row.Scan(
-		&p.ID, &p.UserID, &p.Name, &p.Revision, &p.ThumbnailURL, &p.CreatedAt,
+		&p.ID, &p.PublicID, &p.UserID, &p.Name, &p.Revision, &p.ThumbnailURL, &p.CreatedAt,
 		&p.UpdatedAt, &p.Owner.ID, &p.Owner.Name, &p.Owner.AvatarURL,
 	)
 	if err != nil {
@@ -78,7 +78,9 @@ func (r *Repository) ListOwned(ctx context.Context, userID int64, limit, offset 
 }
 
 func (r *Repository) ListAccessible(ctx context.Context, userID int64, limit, offset int) ([]ProjectSummary, bool, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+projectSummaryCols+projectFrom+`LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1 AND pm.revoked_at IS NULL WHERE p.deleted_at IS NULL AND (p.user_id = $1 OR pm.user_id IS NOT NULL) ORDER BY p.updated_at DESC, p.id DESC LIMIT $2 OFFSET $3`, userID, limit+1, offset)
+	// EXISTS preserves the one-row-per-project contract even if historical
+	// membership data contains duplicate active records.
+	rows, err := r.pool.Query(ctx, `SELECT `+projectSummaryCols+projectFrom+`WHERE p.deleted_at IS NULL AND (p.user_id = $1 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1 AND pm.revoked_at IS NULL)) ORDER BY p.updated_at DESC, p.id DESC LIMIT $2 OFFSET $3`, userID, limit+1, offset)
 	if err != nil {
 		return nil, false, err
 	}
@@ -201,6 +203,16 @@ func (r *Repository) GetByID(ctx context.Context, id int64) (*Project, error) {
 	return p, err
 }
 
+func (r *Repository) GetByPublicID(ctx context.Context, publicID string) (*Project, error) {
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+projectCols+projectFrom+`WHERE p.public_id = $1 AND p.deleted_at IS NULL`, publicID)
+	p, err := scanProject(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return p, err
+}
+
 func (r *Repository) CreateWithVersion(ctx context.Context, p *Project, actorID int64, reason string) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -209,10 +221,10 @@ func (r *Repository) CreateWithVersion(ctx context.Context, p *Project, actorID 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	err = tx.QueryRow(ctx,
-		`INSERT INTO projects (user_id, name, doc, document_format, document_format_version, revision, thumbnail_url)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO projects (public_id, user_id, name, doc, document_format, document_format_version, revision, thumbnail_url)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING id, created_at, updated_at`,
-		p.UserID, p.Name, p.Doc, p.DocumentFormat, p.DocumentFormatVersion, p.Revision, p.ThumbnailURL,
+		p.PublicID, p.UserID, p.Name, p.Doc, p.DocumentFormat, p.DocumentFormatVersion, p.Revision, p.ThumbnailURL,
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return err

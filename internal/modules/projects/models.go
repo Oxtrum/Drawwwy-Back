@@ -7,6 +7,7 @@ import (
 
 type Project struct {
 	ID                    int64           `json:"id"`
+	PublicID              *string         `json:"public_id,omitempty"`
 	UserID                int64           `json:"user_id"`
 	Name                  string          `json:"name"`
 	Doc                   json.RawMessage `json:"doc"`
@@ -26,6 +27,7 @@ type Project struct {
 // every JSONB document just to render project cards.
 type ProjectSummary struct {
 	ID           int64         `json:"id"`
+	PublicID     *string       `json:"public_id,omitempty"`
 	UserID       int64         `json:"user_id"`
 	Name         string        `json:"name"`
 	Revision     int           `json:"revision"`

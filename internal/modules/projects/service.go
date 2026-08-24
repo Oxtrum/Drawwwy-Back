@@ -26,6 +26,10 @@ type ProjectRepository interface {
 	SoftDelete(ctx context.Context, id int64) error
 }
 
+type publicProjectRepository interface {
+	GetByPublicID(ctx context.Context, publicID string) (*Project, error)
+}
+
 type Service struct {
 	repo ProjectRepository
 }
@@ -75,6 +79,24 @@ func (s *Service) GetByID(ctx context.Context, userID int64, id int64) (*Project
 	return p, nil
 }
 
+func (s *Service) GetByPublicID(ctx context.Context, userID int64, publicID string) (*Project, error) {
+	if !validPublicID(publicID) {
+		return nil, newValidationError("referencia publica invalida")
+	}
+	repo, ok := s.repo.(publicProjectRepository)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	p, err := repo.GetByPublicID(ctx, publicID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorize(ctx, p, userID, permissionRead); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 func (s *Service) Create(ctx context.Context, userID int64, input CreateProjectInput) (*Project, error) {
 	name, err := normalizeName(input.Name)
 	if err != nil {
@@ -94,7 +116,7 @@ func (s *Service) Create(ctx context.Context, userID int64, input CreateProjectI
 		UserID: userID, Name: name, Doc: doc, DocumentFormat: "drwy",
 		DocumentFormatVersion: 1, Revision: 1, ThumbnailURL: input.ThumbnailURL,
 	}
-	if err := s.repo.CreateWithVersion(ctx, p, userID, "created"); err != nil {
+	if err := s.createWithPublicID(ctx, p, userID, "created"); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, userID, p.ID)
@@ -202,10 +224,25 @@ func (s *Service) Duplicate(ctx context.Context, userID int64, id int64, input D
 		UserID: userID, Name: name, Doc: doc, DocumentFormat: source.DocumentFormat,
 		DocumentFormatVersion: source.DocumentFormatVersion, Revision: 1, ThumbnailURL: source.ThumbnailURL,
 	}
-	if err := s.repo.CreateWithVersion(ctx, p, userID, "duplicated"); err != nil {
+	if err := s.createWithPublicID(ctx, p, userID, "duplicated"); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, userID, p.ID)
+}
+
+func (s *Service) createWithPublicID(ctx context.Context, project *Project, actorID int64, reason string) error {
+	for attempt := 0; attempt < publicIDCreationMaxRetries; attempt++ {
+		publicID, err := newPublicID()
+		if err != nil {
+			return err
+		}
+		project.PublicID = &publicID
+		err = s.repo.CreateWithVersion(ctx, project, actorID, reason)
+		if !isPublicIDCollision(err) {
+			return err
+		}
+	}
+	return errors.New("no se pudo asignar una referencia publica unica")
 }
 
 func (s *Service) Delete(ctx context.Context, userID int64, id int64) error {
