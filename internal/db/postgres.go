@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"drawwwy-back/internal/observability"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -26,6 +27,7 @@ func Connect(ctx context.Context, databaseURL string, maxConns, minConns int32) 
 	// works against both a pooled and a direct connection, so it's safe
 	// to set unconditionally.
 	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	cfg.ConnConfig.Tracer = observability.QueryTracer{}
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
