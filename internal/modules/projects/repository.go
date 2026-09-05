@@ -3,15 +3,21 @@ package projects
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+type projectDB interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
 type Repository struct {
-	pool *pgxpool.Pool
+	pool projectDB
 }
 
 func NewRepository(pool *pgxpool.Pool) *Repository {
@@ -22,26 +28,11 @@ const projectCols = `p.id, p.public_id, p.user_id, p.name, p.doc, p.document_for
 const projectSummaryCols = `p.id, p.public_id, p.user_id, p.name, p.revision, p.thumbnail_url, p.created_at, p.updated_at, u.id, u.name, u.avatar_url`
 const projectFrom = ` FROM projects p JOIN users u ON u.id = p.user_id `
 
-func scanProject(row pgx.Row) (*Project, error) {
-	p := &Project{}
-	var deletedAt *time.Time
-	err := row.Scan(
-		&p.ID, &p.PublicID, &p.UserID, &p.Name, &p.Doc, &p.DocumentFormat,
-		&p.DocumentFormatVersion, &p.Revision, &p.ThumbnailURL, &p.CreatedAt,
-		&p.UpdatedAt, &deletedAt, &p.Owner.ID, &p.Owner.Name, &p.Owner.AvatarURL,
-	)
-	if err != nil {
-		return nil, err
-	}
-	p.DeletedAt = deletedAt
-	return p, nil
-}
-
 func scanProjectSummary(row pgx.Row) (*ProjectSummary, error) {
 	p := &ProjectSummary{}
 	err := row.Scan(
 		&p.ID, &p.PublicID, &p.UserID, &p.Name, &p.Revision, &p.ThumbnailURL, &p.CreatedAt,
-		&p.UpdatedAt, &p.Owner.ID, &p.Owner.Name, &p.Owner.AvatarURL,
+		&p.UpdatedAt, &p.Owner.ID, &p.Owner.Name, &p.Owner.AvatarURL, &p.Access,
 	)
 	if err != nil {
 		return nil, err
@@ -51,7 +42,7 @@ func scanProjectSummary(row pgx.Row) (*ProjectSummary, error) {
 
 func (r *Repository) ListOwned(ctx context.Context, userID int64, limit, offset int) ([]ProjectSummary, bool, error) {
 	rows, err := r.pool.Query(ctx,
-		`SELECT `+projectSummaryCols+projectFrom+`WHERE p.user_id = $1 AND p.deleted_at IS NULL ORDER BY p.updated_at DESC, p.id DESC LIMIT $2 OFFSET $3`,
+		`SELECT `+projectSummaryCols+`, 'owner'`+projectFrom+`WHERE p.user_id = $1 AND p.deleted_at IS NULL ORDER BY p.updated_at DESC, p.id DESC LIMIT $2 OFFSET $3`,
 		userID, limit+1, offset,
 	)
 	if err != nil {
@@ -78,9 +69,7 @@ func (r *Repository) ListOwned(ctx context.Context, userID int64, limit, offset 
 }
 
 func (r *Repository) ListAccessible(ctx context.Context, userID int64, limit, offset int) ([]ProjectSummary, bool, error) {
-	// EXISTS preserves the one-row-per-project contract even if historical
-	// membership data contains duplicate active records.
-	rows, err := r.pool.Query(ctx, `SELECT `+projectSummaryCols+projectFrom+`WHERE p.deleted_at IS NULL AND (p.user_id = $1 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = $1 AND pm.revoked_at IS NULL)) ORDER BY p.updated_at DESC, p.id DESC LIMIT $2 OFFSET $3`, userID, limit+1, offset)
+	rows, err := r.pool.Query(ctx, `SELECT `+projectSummaryCols+`, CASE WHEN p.user_id = $1 THEN 'owner' ELSE pm.role END`+projectFrom+`LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1 AND pm.revoked_at IS NULL WHERE p.deleted_at IS NULL AND (p.user_id = $1 OR pm.user_id IS NOT NULL) ORDER BY p.updated_at DESC, p.id DESC LIMIT $2 OFFSET $3`, userID, limit+1, offset)
 	if err != nil {
 		return nil, false, err
 	}
@@ -101,15 +90,6 @@ func (r *Repository) ListAccessible(ctx context.Context, userID int64, limit, of
 		projects = projects[:limit]
 	}
 	return projects, hasMore, nil
-}
-
-func (r *Repository) MemberRole(ctx context.Context, projectID, userID int64) (ProjectAccess, error) {
-	var role string
-	err := r.pool.QueryRow(ctx, `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL`, projectID, userID).Scan(&role)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return ProjectAccess(role), err
 }
 
 func (r *Repository) AddMemberByEmail(ctx context.Context, projectID int64, email string, role ProjectAccess, actorID int64) error {
@@ -191,58 +171,41 @@ func (r *Repository) ListVersions(ctx context.Context, projectID int64) ([]Proje
 	return versions, rows.Err()
 }
 
-// GetByID deliberately does not include an ownership predicate. Authorization
-// belongs to the service policy so it can later resolve members and links too.
-func (r *Repository) GetByID(ctx context.Context, id int64) (*Project, error) {
+func (r *Repository) GetAccessible(ctx context.Context, userID int64, reference ProjectReference) (*Project, error) {
+	where := "p.id = $2"
+	value := any(reference.ID)
+	if reference.PublicID != "" {
+		where = "p.public_id = $2"
+		value = reference.PublicID
+	}
 	row := r.pool.QueryRow(ctx,
-		`SELECT `+projectCols+projectFrom+`WHERE p.id = $1 AND p.deleted_at IS NULL`, id)
-	p, err := scanProject(row)
+		`SELECT `+projectCols+`, CASE WHEN p.user_id = $1 THEN 'owner' ELSE pm.role END`+projectFrom+`LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1 AND pm.revoked_at IS NULL WHERE `+where+` AND p.deleted_at IS NULL AND (p.user_id = $1 OR pm.user_id IS NOT NULL)`,
+		userID, value)
+	p := &Project{}
+	var deletedAt *time.Time
+	err := row.Scan(
+		&p.ID, &p.PublicID, &p.UserID, &p.Name, &p.Doc, &p.DocumentFormat,
+		&p.DocumentFormatVersion, &p.Revision, &p.ThumbnailURL, &p.CreatedAt,
+		&p.UpdatedAt, &deletedAt, &p.Owner.ID, &p.Owner.Name, &p.Owner.AvatarURL, &p.Access,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	p.DeletedAt = deletedAt
 	return p, err
 }
 
-func (r *Repository) GetByPublicID(ctx context.Context, publicID string) (*Project, error) {
-	row := r.pool.QueryRow(ctx,
-		`SELECT `+projectCols+projectFrom+`WHERE p.public_id = $1 AND p.deleted_at IS NULL`, publicID)
-	p, err := scanProject(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	return p, err
-}
-
-func (r *Repository) CreateWithVersion(ctx context.Context, p *Project, actorID int64, reason string) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	err = tx.QueryRow(ctx,
+func (r *Repository) Create(ctx context.Context, p *Project) error {
+	return r.pool.QueryRow(ctx,
 		`INSERT INTO projects (public_id, user_id, name, doc, document_format, document_format_version, revision, thumbnail_url)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING id, created_at, updated_at`,
 		p.PublicID, p.UserID, p.Name, p.Doc, p.DocumentFormat, p.DocumentFormatVersion, p.Revision, p.ThumbnailURL,
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
-	if err != nil {
-		return err
-	}
-	if err := insertVersion(ctx, tx, p, actorID, reason); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
-func (r *Repository) UpdateWithVersion(ctx context.Context, p *Project, expectedRevision int, actorID int64, reason string) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	err = tx.QueryRow(ctx,
+func (r *Repository) UpdateCurrent(ctx context.Context, p *Project, expectedRevision int) error {
+	err := r.pool.QueryRow(ctx,
 		`UPDATE projects
 		 SET name = $1, doc = $2, document_format = $3, document_format_version = $4,
 		     thumbnail_url = $5, revision = revision + 1, updated_at = NOW()
@@ -256,10 +219,7 @@ func (r *Repository) UpdateWithVersion(ctx context.Context, p *Project, expected
 	if err != nil {
 		return err
 	}
-	if err := insertVersion(ctx, tx, p, actorID, reason); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (r *Repository) SoftDelete(ctx context.Context, id int64) error {
@@ -270,18 +230,6 @@ func (r *Repository) SoftDelete(ctx context.Context, id int64) error {
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
-	}
-	return nil
-}
-
-func insertVersion(ctx context.Context, tx pgx.Tx, p *Project, actorID int64, reason string) error {
-	_, err := tx.Exec(ctx,
-		`INSERT INTO project_versions (project_id, revision, name, doc, thumbnail_url, created_by, reason)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		p.ID, p.Revision, p.Name, p.Doc, p.ThumbnailURL, actorID, reason,
-	)
-	if err != nil {
-		return fmt.Errorf("insert project version: %w", err)
 	}
 	return nil
 }

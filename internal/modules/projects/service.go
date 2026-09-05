@@ -14,20 +14,15 @@ const (
 
 type ProjectRepository interface {
 	ListAccessible(ctx context.Context, userID int64, limit, offset int) ([]ProjectSummary, bool, error)
-	GetByID(ctx context.Context, id int64) (*Project, error)
-	MemberRole(ctx context.Context, projectID, userID int64) (ProjectAccess, error)
+	GetAccessible(ctx context.Context, userID int64, reference ProjectReference) (*Project, error)
 	AddMemberByEmail(ctx context.Context, projectID int64, email string, role ProjectAccess, actorID int64) error
 	ListMembers(ctx context.Context, projectID int64) ([]ProjectMember, error)
 	UpdateMemberRole(ctx context.Context, projectID, userID int64, role ProjectAccess) error
 	RevokeMember(ctx context.Context, projectID, userID int64) error
 	ListVersions(ctx context.Context, projectID int64) ([]ProjectVersionSummary, error)
-	CreateWithVersion(ctx context.Context, p *Project, actorID int64, reason string) error
-	UpdateWithVersion(ctx context.Context, p *Project, expectedRevision int, actorID int64, reason string) error
+	Create(ctx context.Context, p *Project) error
+	UpdateCurrent(ctx context.Context, p *Project, expectedRevision int) error
 	SoftDelete(ctx context.Context, id int64) error
-}
-
-type publicProjectRepository interface {
-	GetByPublicID(ctx context.Context, publicID string) (*Project, error)
 }
 
 type Service struct {
@@ -53,11 +48,7 @@ func (s *Service) List(ctx context.Context, userID int64, limit, offset int) (*P
 		return nil, err
 	}
 	for i := range projects {
-		role, err := s.repo.MemberRole(ctx, projects[i].ID, userID)
-		if err != nil {
-			return nil, err
-		}
-		access, capabilities, _ := accessFor(&Project{UserID: projects[i].UserID}, userID, role)
+		access, capabilities, _ := accessFor(&Project{UserID: projects[i].UserID}, userID, projects[i].Access)
 		projects[i].Access, projects[i].Capabilities = access, capabilities
 	}
 	result := &ProjectList{Items: projects}
@@ -69,29 +60,16 @@ func (s *Service) List(ctx context.Context, userID int64, limit, offset int) (*P
 }
 
 func (s *Service) GetByID(ctx context.Context, userID int64, id int64) (*Project, error) {
-	p, err := s.repo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.authorize(ctx, p, userID, permissionRead); err != nil {
-		return nil, err
-	}
-	return p, nil
+	return s.Get(ctx, userID, ProjectReference{ID: id})
 }
 
 func (s *Service) GetByPublicID(ctx context.Context, userID int64, publicID string) (*Project, error) {
-	if !validPublicID(publicID) {
-		return nil, newValidationError("referencia publica invalida")
-	}
-	repo, ok := s.repo.(publicProjectRepository)
-	if !ok {
-		return nil, ErrNotFound
-	}
-	p, err := repo.GetByPublicID(ctx, publicID)
+	return s.Get(ctx, userID, ProjectReference{PublicID: publicID})
+}
+
+func (s *Service) Get(ctx context.Context, userID int64, reference ProjectReference) (*Project, error) {
+	p, err := s.load(ctx, userID, reference, permissionRead)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.authorize(ctx, p, userID, permissionRead); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -116,21 +94,18 @@ func (s *Service) Create(ctx context.Context, userID int64, input CreateProjectI
 		UserID: userID, Name: name, Doc: doc, DocumentFormat: "drwy",
 		DocumentFormatVersion: 1, Revision: 1, ThumbnailURL: input.ThumbnailURL,
 	}
-	if err := s.createWithPublicID(ctx, p, userID, "created"); err != nil {
+	if err := s.createWithPublicID(ctx, p); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, userID, p.ID)
 }
 
-func (s *Service) Update(ctx context.Context, userID int64, id int64, input UpdateProjectInput) (*Project, error) {
+func (s *Service) Update(ctx context.Context, userID int64, reference ProjectReference, input UpdateProjectInput) (*Project, error) {
 	if input.Revision == nil {
 		return nil, newValidationError("revision requerida")
 	}
-	existing, err := s.repo.GetByID(ctx, id)
+	existing, err := s.load(ctx, userID, reference, permissionEdit)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.authorize(ctx, existing, userID, permissionEdit); err != nil {
 		return nil, err
 	}
 	if *input.Revision != existing.Revision {
@@ -162,14 +137,13 @@ func (s *Service) Update(ctx context.Context, userID int64, id int64, input Upda
 			return nil, err
 		}
 	}
-	if err := s.repo.UpdateWithVersion(ctx, existing, *input.Revision, userID, "updated"); err != nil {
+	if err := s.repo.UpdateCurrent(ctx, existing, *input.Revision); err != nil {
 		return nil, err
 	}
-	_ = s.present(ctx, existing, userID)
 	return existing, nil
 }
 
-func (s *Service) Rename(ctx context.Context, userID int64, id int64, input RenameInput) (*Project, error) {
+func (s *Service) Rename(ctx context.Context, userID int64, reference ProjectReference, input RenameInput) (*Project, error) {
 	if input.Revision == nil {
 		return nil, newValidationError("revision requerida")
 	}
@@ -177,11 +151,8 @@ func (s *Service) Rename(ctx context.Context, userID int64, id int64, input Rena
 	if err != nil {
 		return nil, err
 	}
-	existing, err := s.repo.GetByID(ctx, id)
+	existing, err := s.load(ctx, userID, reference, permissionEdit)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.authorize(ctx, existing, userID, permissionEdit); err != nil {
 		return nil, err
 	}
 	if *input.Revision != existing.Revision {
@@ -193,19 +164,15 @@ func (s *Service) Rename(ctx context.Context, userID int64, id int64, input Rena
 	}
 	existing.Name = name
 	existing.Doc = doc
-	if err := s.repo.UpdateWithVersion(ctx, existing, *input.Revision, userID, "renamed"); err != nil {
+	if err := s.repo.UpdateCurrent(ctx, existing, *input.Revision); err != nil {
 		return nil, err
 	}
-	_ = s.present(ctx, existing, userID)
 	return existing, nil
 }
 
-func (s *Service) Duplicate(ctx context.Context, userID int64, id int64, input DuplicateProjectInput) (*Project, error) {
-	source, err := s.repo.GetByID(ctx, id)
+func (s *Service) Duplicate(ctx context.Context, userID int64, reference ProjectReference, input DuplicateProjectInput) (*Project, error) {
+	source, err := s.load(ctx, userID, reference, permissionDuplicate)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.authorize(ctx, source, userID, permissionDuplicate); err != nil {
 		return nil, err
 	}
 	name := input.Name
@@ -224,20 +191,20 @@ func (s *Service) Duplicate(ctx context.Context, userID int64, id int64, input D
 		UserID: userID, Name: name, Doc: doc, DocumentFormat: source.DocumentFormat,
 		DocumentFormatVersion: source.DocumentFormatVersion, Revision: 1, ThumbnailURL: source.ThumbnailURL,
 	}
-	if err := s.createWithPublicID(ctx, p, userID, "duplicated"); err != nil {
+	if err := s.createWithPublicID(ctx, p); err != nil {
 		return nil, err
 	}
 	return s.GetByID(ctx, userID, p.ID)
 }
 
-func (s *Service) createWithPublicID(ctx context.Context, project *Project, actorID int64, reason string) error {
+func (s *Service) createWithPublicID(ctx context.Context, project *Project) error {
 	for attempt := 0; attempt < publicIDCreationMaxRetries; attempt++ {
 		publicID, err := newPublicID()
 		if err != nil {
 			return err
 		}
 		project.PublicID = &publicID
-		err = s.repo.CreateWithVersion(ctx, project, actorID, reason)
+		err = s.repo.Create(ctx, project)
 		if !isPublicIDCollision(err) {
 			return err
 		}
@@ -245,44 +212,39 @@ func (s *Service) createWithPublicID(ctx context.Context, project *Project, acto
 	return errors.New("no se pudo asignar una referencia publica unica")
 }
 
-func (s *Service) Delete(ctx context.Context, userID int64, id int64) error {
-	p, err := s.repo.GetByID(ctx, id)
+func (s *Service) Delete(ctx context.Context, userID int64, reference ProjectReference) error {
+	p, err := s.load(ctx, userID, reference, permissionDelete)
 	if err != nil {
 		return err
 	}
-	if err := s.authorize(ctx, p, userID, permissionDelete); err != nil {
-		return err
-	}
-	return s.repo.SoftDelete(ctx, id)
+	return s.repo.SoftDelete(ctx, p.ID)
 }
 
-func (s *Service) authorize(ctx context.Context, project *Project, userID int64, permission projectPermission) error {
-	role, err := s.repo.MemberRole(ctx, project.ID, userID)
-	if err != nil {
-		return err
+func (s *Service) load(ctx context.Context, userID int64, reference ProjectReference, permission projectPermission) (*Project, error) {
+	if reference.PublicID != "" {
+		if reference.ID != 0 || !validPublicID(reference.PublicID) {
+			return nil, newValidationError("referencia publica invalida")
+		}
+	} else if reference.ID <= 0 {
+		return nil, newValidationError("id invalido")
 	}
-	return authorize(project, userID, role, permission)
-}
-
-func (s *Service) present(ctx context.Context, project *Project, userID int64) error {
-	role, err := s.repo.MemberRole(ctx, project.ID, userID)
+	project, err := s.repo.GetAccessible(ctx, userID, reference)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	applyPresentation(project, userID, role)
-	return nil
+	if err := authorize(project, userID, project.Access, permission); err != nil {
+		return nil, err
+	}
+	return project, nil
 }
 
 func validMemberRole(role ProjectAccess) bool {
 	return role == ProjectAccessEditor || role == ProjectAccessViewer
 }
 
-func (s *Service) AddMember(ctx context.Context, userID, projectID int64, input AddMemberInput) error {
-	p, err := s.repo.GetByID(ctx, projectID)
+func (s *Service) AddMember(ctx context.Context, userID int64, reference ProjectReference, input AddMemberInput) error {
+	p, err := s.load(ctx, userID, reference, permissionManageSharing)
 	if err != nil {
-		return err
-	}
-	if err := s.authorize(ctx, p, userID, permissionManageSharing); err != nil {
 		return err
 	}
 	if !validMemberRole(input.Role) {
@@ -292,61 +254,49 @@ func (s *Service) AddMember(ctx context.Context, userID, projectID int64, input 
 	if email == "" {
 		return newValidationError("email requerido")
 	}
-	if err := s.repo.AddMemberByEmail(ctx, projectID, email, input.Role, userID); err != nil {
+	if err := s.repo.AddMemberByEmail(ctx, p.ID, email, input.Role, userID); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (s *Service) Members(ctx context.Context, userID, projectID int64) ([]ProjectMember, error) {
-	p, err := s.repo.GetByID(ctx, projectID)
+func (s *Service) Members(ctx context.Context, userID int64, reference ProjectReference) ([]ProjectMember, error) {
+	p, err := s.load(ctx, userID, reference, permissionRead)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(ctx, p, userID, permissionRead); err != nil {
-		return nil, err
-	}
-	members, err := s.repo.ListMembers(ctx, projectID)
+	members, err := s.repo.ListMembers(ctx, p.ID)
 	if err != nil {
 		return nil, err
 	}
 	return append([]ProjectMember{{User: p.Owner, Role: ProjectAccessOwner, CreatedAt: p.CreatedAt}}, members...), nil
 }
 
-func (s *Service) ChangeMember(ctx context.Context, userID, projectID, memberID int64, input UpdateMemberInput) error {
-	p, err := s.repo.GetByID(ctx, projectID)
+func (s *Service) ChangeMember(ctx context.Context, userID int64, reference ProjectReference, memberID int64, input UpdateMemberInput) error {
+	p, err := s.load(ctx, userID, reference, permissionManageSharing)
 	if err != nil {
-		return err
-	}
-	if err := s.authorize(ctx, p, userID, permissionManageSharing); err != nil {
 		return err
 	}
 	if !validMemberRole(input.Role) {
 		return newValidationError("rol invalido")
 	}
-	return s.repo.UpdateMemberRole(ctx, projectID, memberID, input.Role)
+	return s.repo.UpdateMemberRole(ctx, p.ID, memberID, input.Role)
 }
 
-func (s *Service) RemoveMember(ctx context.Context, userID, projectID, memberID int64) error {
-	p, err := s.repo.GetByID(ctx, projectID)
+func (s *Service) RemoveMember(ctx context.Context, userID int64, reference ProjectReference, memberID int64) error {
+	p, err := s.load(ctx, userID, reference, permissionManageSharing)
 	if err != nil {
 		return err
 	}
-	if err := s.authorize(ctx, p, userID, permissionManageSharing); err != nil {
-		return err
-	}
-	return s.repo.RevokeMember(ctx, projectID, memberID)
+	return s.repo.RevokeMember(ctx, p.ID, memberID)
 }
 
-func (s *Service) Versions(ctx context.Context, userID, projectID int64) ([]ProjectVersionSummary, error) {
-	p, err := s.repo.GetByID(ctx, projectID)
+func (s *Service) Versions(ctx context.Context, userID int64, reference ProjectReference) ([]ProjectVersionSummary, error) {
+	p, err := s.load(ctx, userID, reference, permissionRead)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.authorize(ctx, p, userID, permissionRead); err != nil {
-		return nil, err
-	}
-	return s.repo.ListVersions(ctx, projectID)
+	return s.repo.ListVersions(ctx, p.ID)
 }
 
 func documentWithName(raw json.RawMessage, name string) (json.RawMessage, error) {

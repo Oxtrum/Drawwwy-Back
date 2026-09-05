@@ -44,6 +44,14 @@ type ProjectList struct {
 	NextOffset *int             `json:"next_offset,omitempty"`
 }
 
+// ProjectReference identifies a project through exactly one public API key.
+// Handlers build it without querying the database; repositories resolve it in
+// the same statement that checks the caller's access.
+type ProjectReference struct {
+	ID       int64
+	PublicID string
+}
+
 type ProjectOwner struct {
 	ID        int64   `json:"id"`
 	Name      string  `json:"name"`

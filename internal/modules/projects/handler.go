@@ -17,19 +17,15 @@ func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
 }
 
-func (h *Handler) resolveProjectID(r *http.Request) (int64, error) {
+func projectReference(r *http.Request) (ProjectReference, error) {
 	if publicID := chi.URLParam(r, "publicID"); publicID != "" {
-		project, err := h.svc.GetByPublicID(r.Context(), httputil.GetUserID(r.Context()), publicID)
-		if err != nil {
-			return 0, err
-		}
-		return project.ID, nil
+		return ProjectReference{PublicID: publicID}, nil
 	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		return 0, newValidationError("id invalido")
+	if err != nil || id <= 0 {
+		return ProjectReference{}, newValidationError("id invalido")
 	}
-	return id, nil
+	return ProjectReference{ID: id}, nil
 }
 
 func respondProjectIDError(w http.ResponseWriter, err error) {
@@ -97,13 +93,13 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
 	}
 
-	project, err := h.svc.GetByID(r.Context(), userID, id)
+	project, err := h.svc.Get(r.Context(), userID, reference)
 	if err != nil {
 		respondProjectError(w, err)
 		return
@@ -115,7 +111,7 @@ func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
 	r.Body = http.MaxBytesReader(w, r.Body, MaxDocBytes+4096)
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
@@ -127,7 +123,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	project, err := h.svc.Update(r.Context(), userID, id, input)
+	project, err := h.svc.Update(r.Context(), userID, reference, input)
 	if err != nil {
 		respondProjectError(w, err)
 		return
@@ -138,7 +134,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
@@ -150,7 +146,7 @@ func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	project, err := h.svc.Rename(r.Context(), userID, id, input)
+	project, err := h.svc.Rename(r.Context(), userID, reference, input)
 	if err != nil {
 		respondProjectError(w, err)
 		return
@@ -161,13 +157,13 @@ func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
 	}
 
-	if err := h.svc.Delete(r.Context(), userID, id); err != nil {
+	if err := h.svc.Delete(r.Context(), userID, reference); err != nil {
 		respondProjectError(w, err)
 		return
 	}
@@ -177,7 +173,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Duplicate(w http.ResponseWriter, r *http.Request) {
 	userID := httputil.GetUserID(r.Context())
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
@@ -187,7 +183,7 @@ func (h *Handler) Duplicate(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondValidationError(w, "cuerpo invalido")
 		return
 	}
-	project, err := h.svc.Duplicate(r.Context(), userID, id, input)
+	project, err := h.svc.Duplicate(r.Context(), userID, reference, input)
 	if err != nil {
 		respondProjectError(w, err)
 		return
@@ -196,12 +192,12 @@ func (h *Handler) Duplicate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
 	}
-	members, err := h.svc.Members(r.Context(), httputil.GetUserID(r.Context()), id)
+	members, err := h.svc.Members(r.Context(), httputil.GetUserID(r.Context()), reference)
 	if err != nil {
 		respondProjectError(w, err)
 		return
@@ -210,7 +206,7 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
@@ -220,7 +216,7 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondValidationError(w, "cuerpo invalido")
 		return
 	}
-	if err := h.svc.AddMember(r.Context(), httputil.GetUserID(r.Context()), id, input); err != nil {
+	if err := h.svc.AddMember(r.Context(), httputil.GetUserID(r.Context()), reference, input); err != nil {
 		respondProjectError(w, err)
 		return
 	}
@@ -228,7 +224,7 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
@@ -243,7 +239,7 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondValidationError(w, "cuerpo invalido")
 		return
 	}
-	if err := h.svc.ChangeMember(r.Context(), httputil.GetUserID(r.Context()), id, memberID, input); err != nil {
+	if err := h.svc.ChangeMember(r.Context(), httputil.GetUserID(r.Context()), reference, memberID, input); err != nil {
 		respondProjectError(w, err)
 		return
 	}
@@ -251,7 +247,7 @@ func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
@@ -261,7 +257,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondValidationError(w, "usuario invalido")
 		return
 	}
-	if err := h.svc.RemoveMember(r.Context(), httputil.GetUserID(r.Context()), id, memberID); err != nil {
+	if err := h.svc.RemoveMember(r.Context(), httputil.GetUserID(r.Context()), reference, memberID); err != nil {
 		respondProjectError(w, err)
 		return
 	}
@@ -269,12 +265,12 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Versions(w http.ResponseWriter, r *http.Request) {
-	id, err := h.resolveProjectID(r)
+	reference, err := projectReference(r)
 	if err != nil {
 		respondProjectIDError(w, err)
 		return
 	}
-	versions, err := h.svc.Versions(r.Context(), httputil.GetUserID(r.Context()), id)
+	versions, err := h.svc.Versions(r.Context(), httputil.GetUserID(r.Context()), reference)
 	if err != nil {
 		respondProjectError(w, err)
 		return
